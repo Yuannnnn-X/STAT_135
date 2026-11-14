@@ -1,0 +1,253 @@
+---
+title: "STAT 135 HW7 R Calculations"
+author: "Yuan Xie"
+format: pdf
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, error = TRUE)
+```
+
+
+```{r}
+library(tidyverse)
+```
+
+# 3. Problem 5.37
+
+## data import
+```{r}
+Anor <- read.table("Anorexia.dat.txt", header = TRUE)
+```
+
+## (a)
+```{r}
+# Calculate weight changes
+cb <- Anor$after[Anor$therapy == "cb"] -
+      Anor$before[Anor$therapy == "cb"]
+
+control <- Anor$after[Anor$therapy == "c"] -
+           Anor$before[Anor$therapy == "c"]
+
+# Combine both groups
+all_data <- c(cb, control)
+
+n1 <- length(cb)
+n2 <- length(control)
+N <- n1 + n2
+
+# Observed difference in means
+obs_diff <- mean(cb) - mean(control)
+
+# Number of permutations
+B <- 10000
+set.seed(123)
+
+# Store permutation statistics
+perm_diff <- numeric(B)
+
+# Run permutation test
+for (i in 1:B) {
+
+  # Shuffle observations without replacement
+  shuffled <- sample(all_data, N, replace = FALSE)
+
+  # Divide into two groups
+  group1 <- shuffled[1:n1]
+  group2 <- shuffled[(n1 + 1):N]
+
+  # Calculate difference in means
+  perm_diff[i] <- mean(group1) - mean(group2)
+}
+
+# Two-sided p-value
+p_value <- (sum(abs(perm_diff) >= abs(obs_diff)) + 1) /
+           (B + 1)
+
+# Results
+cat("Observed mean difference:", obs_diff, "\n")
+cat("Permutation p-value:", p_value, "\n")
+
+# Plot permutation distribution
+hist(perm_diff, breaks = 40,
+     main = "Permutation Test for Means",
+     xlab = "Difference in Means")
+
+abline(v = obs_diff, col = "red", lwd = 2)
+abline(v = -obs_diff, col = "red", lwd = 2)
+```
+
+## (b) 
+```{r}
+# Calculate weight changes
+cb <- Anor$after[Anor$therapy == "cb"] -
+      Anor$before[Anor$therapy == "cb"]
+
+control <- Anor$after[Anor$therapy == "c"] -
+           Anor$before[Anor$therapy == "c"]
+
+# Combine both groups
+all_data <- c(cb, control)
+
+n1 <- length(cb)
+n2 <- length(control)
+N <- n1 + n2
+
+# Rank all observations together
+# Tied observations receive average ranks
+all_ranks <- rank(all_data)
+
+# Observed mean rank difference
+obs_rank_diff <- mean(all_ranks[1:n1]) -
+                 mean(all_ranks[(n1 + 1):N])
+
+# Number of permutations
+B <- 10000
+set.seed(123)
+
+# Store permutation statistics
+perm_rank_diff <- numeric(B)
+
+# Run permutation test
+for (i in 1:B) {
+
+  # Shuffle ranks without replacement
+  shuffled <- sample(all_ranks, N, replace = FALSE)
+
+  # Divide ranks into two groups
+  group1 <- shuffled[1:n1]
+  group2 <- shuffled[(n1 + 1):N]
+
+  # Calculate difference in mean ranks
+  perm_rank_diff[i] <- mean(group1) - mean(group2)
+}
+
+# Two-sided permutation p-value
+p_value <- (sum(abs(perm_rank_diff) >=
+                abs(obs_rank_diff)) + 1) / (B + 1)
+
+# Results
+cat("Observed mean rank difference:",
+    obs_rank_diff, "\n")
+cat("Permutation p-value for ranks:",
+    p_value, "\n")
+
+# Plot permutation distribution
+hist(perm_rank_diff, breaks = 40,
+     main = "Permutation Test for Mean Ranks",
+     xlab = "Difference in Mean Ranks")
+
+abline(v = obs_rank_diff, col = "red", lwd = 2)
+abline(v = -obs_rank_diff, col = "red", lwd = 2)
+
+
+# Compare with built-in Wilcoxon test
+wilcox_result <- wilcox.test(
+  cb, control,
+  alternative = "two.sided",
+  exact = FALSE,
+  correct = FALSE
+)
+
+print(wilcox_result)
+```
+
+
+# 7
+
+## data import
+```{r}
+houses <- read.table("Houses.dat.txt", header = TRUE)
+
+# Check the data
+head(houses)
+```
+
+## (a)
+```{r}
+# Calculate standard deviation of house prices
+sigma <- sd(houses$price, na.rm = TRUE)
+
+print(sigma)
+
+
+# -----------------------------------
+# Part (a): Power Curves
+# -----------------------------------
+
+# Define the power function for two-sample t-test
+power_fun <- function(delta, n, sigma, alpha = 0.05) {
+
+  df <- 2 * n - 2
+
+  # Critical value
+  t_crit <- qt(1 - alpha / 2, df = df)
+
+  # Noncentrality parameter
+  ncp <- delta / (sigma * sqrt(2 / n))
+
+  # Calculate power
+  power <- pt(-t_crit, df = df, ncp = ncp) +
+    pt(t_crit, df = df, ncp = ncp, lower.tail = FALSE)
+
+  return(power)
+}
+
+# Generate power data
+power_data <- expand_grid(
+  delta = seq(0, 250, by = 1),
+  n = c(20, 50, 100)
+) %>%
+  mutate(
+    power = power_fun(delta, n, sigma),
+    n = factor(n)
+  )
+
+# Plot power curves
+ggplot(power_data, aes(x = delta, y = power, color = n)) +
+  geom_line(linewidth = 1.2) +
+  geom_hline(yintercept = 0.8,
+             linetype = "dashed",
+             color = "gray40") +
+  labs(
+    title = "Power Curves for Two-Sample t-Test",
+    x = "Difference in Mean House Price",
+    y = "Power",
+    color = "Sample Size per Group"
+  ) +
+  scale_y_continuous(limits = c(0, 1)) +
+  theme_minimal()
+```
+
+## (b)
+```{r}
+# -----------------------------------
+# Part (b): Minimum Detectable Difference
+# -----------------------------------
+
+# Find the difference corresponding to 80% power
+result <- uniroot(
+  function(delta) {
+    power_fun(delta, n = 20, sigma = sigma) - 0.8
+  },
+  interval = c(0, 10 * sigma)
+)
+
+delta_min <- result$root
+
+# Print result
+cat("Minimum detectable difference:", delta_min, "\n")
+
+# Verify power
+cat("Power:", power_fun(delta_min, 20, sigma), "\n")
+```
+
+
+
+
+
+
+
+
+
+
