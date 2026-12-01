@@ -1,0 +1,199 @@
+---
+title: "STAT 135 HW8 R Calculations"
+author: "Yuan Xie"
+format: pdf
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, error = TRUE)
+```
+
+
+```{r}
+library(tidyverse)
+library(caret)
+```
+
+# 2
+
+## data import
+```{r}
+data <- read.csv("thiomon_complete.csv")
+```
+
+## (a)
+```{r}
+# 1
+set.seed(123)
+
+n <- nrow(data)
+train_index <- sample(1:n, size = floor(0.8 * n))
+
+train <- data[train_index, ]
+test <- data[-train_index, ]
+
+model <- glm(remission ~ ., 
+             data = train,
+             family = binomial)
+
+summary(model)
+
+# 2
+prob <- predict(model, newdata = test, type = "response")
+
+y <- test$remission
+
+
+# c
+# All possible thresholds
+thresholds <- c(0, sort(unique(prob)), 1)
+
+# Calculate TPR, FPR and Precision for each threshold
+TPR <- sapply(thresholds, function(c) {
+  mean(prob[y == 1] > c)
+})
+
+FPR <- sapply(thresholds, function(c) {
+  mean(prob[y == 0] > c)
+})
+
+precision <- sapply(thresholds, function(c) {
+  pred <- as.integer(prob > c)
+  sum(pred == 1 & y == 1) / sum(pred == 1)
+})
+
+plot(FPR, TPR, type = "l",
+     xlab = "False Positive Rate",
+     ylab = "True Positive Rate",
+     main = "ROC Curve",
+     xlim = c(0, 1),
+     ylim = c(0, 1))
+
+abline(0, 1, col = "red", lty = 2)
+
+plot(TPR, precision, type = "l",
+     xlab = "Recall",
+     ylab = "Precision",
+     main = "Precision-Recall Curve",
+     xlim = c(0, 1),
+     ylim = c(0, 1))
+
+abline(h = mean(y), col = "red", lty = 2)
+
+table(data$remission)
+prop.table(table(data$remission))
+
+c_opt <- min(thresholds[FPR < 0.10])
+
+c_opt
+
+mean(prob[y == 0] > c_opt)
+mean(prob[y == 1] > c_opt)
+
+c <- 0.5
+
+pred <- as.integer(prob > c)
+
+TP <- sum(pred == 1 & y == 1)
+FP <- sum(pred == 1 & y == 0)
+TN <- sum(pred == 0 & y == 0)
+FN <- sum(pred == 0 & y == 1)
+
+TPR_05 <- TP / (TP + FN)
+FPR_05 <- FP / (FP + TN)
+
+TPR_05
+FPR_05
+
+
+```
+
+## (b) 
+```{r}
+train_knn <- train
+test_knn <- test
+
+train_knn$remission <- as.factor(train_knn$remission)
+test_knn$remission <- as.factor(test_knn$remission)
+
+set.seed(123)
+
+ctrl <- trainControl(method = "cv", number = 10)
+
+knn_model <- caret::train(
+  remission ~ .,
+  data = train_knn,
+  method = "knn",
+  preProcess = c("center", "scale"),
+  trControl = ctrl,
+  tuneGrid = data.frame(k = seq(1, 51, by = 2)),
+  metric = "Accuracy"
+)
+
+knn_model
+
+# Best k
+knn_model$bestTune
+
+# Cross-validation results
+knn_model$results
+
+# Plot cross-validation accuracy against k
+plot(knn_model)
+
+# Predicted class
+knn_pred <- predict(knn_model, newdata = test_knn)
+
+# Predicted probability of remission
+knn_prob <- predict(knn_model,
+                    newdata = test_knn,
+                    type = "prob")[, "1"]
+```
+
+## (c)
+```{r}
+# Logistic regression with the threshold from part (a)
+pred_logistic_opt <- as.integer(prob > c_opt)
+
+# Logistic regression with the default threshold
+pred_logistic_05 <- as.integer(prob > 0.5)
+
+knn_pred <- predict(knn_model, newdata = test_knn)
+
+# Convert factor to numeric
+knn_pred <- as.numeric(as.character(knn_pred))
+
+# Calculate test error rates
+error_logistic_opt <- mean(pred_logistic_opt != y)
+
+error_logistic_05 <- mean(pred_logistic_05 != y)
+
+error_knn <- mean(knn_pred != y)
+
+results <- data.frame(
+  Model = c("Logistic (optimal c)",
+            "Logistic (c = 0.5)",
+            "kNN"),
+  Error_Rate = c(error_logistic_opt,
+                 error_logistic_05,
+                 error_knn)
+)
+
+print(results)
+
+barplot(results$Error_Rate,
+        names.arg = results$Model,
+        ylab = "Test Error Rate",
+        main = "Comparison of Classification Models",
+        ylim = c(0, 1))
+```
+
+
+
+
+
+
+
+
+
+
