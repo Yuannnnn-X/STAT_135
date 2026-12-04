@@ -1,0 +1,409 @@
+---
+title: "STAT 135 Lab 14"
+subtitle: "Classification with kNN and Logistic Regression"
+output:
+  pdf_document:
+    toc: false
+  html_document:
+    toc: false
+    df_print: paged
+editor_options:
+  markdown:
+    wrap: 72
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 7, fig.height = 4)
+```
+
+We will use k-nearest neighbors (kNN) and logistic regression to
+classify emails. Let $X$ be the predictor vector for an email and $Y$
+its actual class. A fitted classifier $\hat f$ takes the email's
+predictor values $x$ and returns a predicted class $\hat Y=\hat f(x)$.
+
+**Goals.** By the end, you should be able to:
+
+1.  choose $k$ by cross-validation and use `class::knn()` to predict
+    labels for the test set;
+2.  extract predicted probabilities from a logistic regression using
+    `predict(..., type = "response")` and convert them to labels with a
+    0.5 cutoff;
+3.  calculate 0–1 loss, TPR, and FPR from predictions;
+
+```{r packages, eval=FALSE}
+install.packages(c("class", "kernlab", "rmarkdown"))
+```
+
+We use the `spam` dataset from `kernlab` and the `knn()` function from
+the `class` package. The dataset has 4,601 emails, 57 numeric
+measurements per email, and a `type` column indicating `nonspam` or
+`spam`. In the notation below, $Y=0$ means nonspam and $Y=1$ means spam.
+
+## 1. Data and a reserved test set
+
+```{r data}
+data("spam", package = "kernlab")
+spam_data <- spam
+head(spam_data)
+```
+
+For a demonstration, we use **four predictors**; the workflow is the
+same for more predictors.
+
+```{r predictor}
+# Four numeric predictors for a short, interpretable demonstration.
+predictor_cols <- c("free", "money", "charExclamation", "capitalAve")
+email_data <- spam_data[, c(predictor_cols, "type")]
+
+# The second factor level, "spam", corresponds to Y = 1.
+levels(email_data$type)
+table(email_data$type)
+head(email_data, 3)
+```
+
+We split the emails into a **training set** and a **test set**. We use
+the training set to choose $k$ by cross-validation and to fit the final
+classifiers. We use the test set to estimate how well those classifiers
+predict the labels of new emails.
+
+```{r split}
+set.seed(135)
+n <- nrow(email_data)
+train_id <- sample.int(n, size = floor(0.80 * n))
+train_data <- email_data[train_id, , drop = FALSE]
+test_data  <- email_data[-train_id, , drop = FALSE]
+
+c(training = nrow(train_data), test = nrow(test_data))
+```
+
+## 2. k-nearest neighbors (kNN)
+
+For an email with predictor values $x$, let $N_k(x)$ be the indices of
+the $k$ closest training emails. The proportion of these neighbors
+labeled spam is $\frac{1}{k}\sum_{i\in N_k(x)}Y_i$. kNN uses the
+neighbors' labels to predict $\hat Y=\hat f(x)$ by majority vote. The R
+function `class::knn()` takes the training predictors, the predictors
+for the emails to classify, the training labels, and $k$. 
+By default, `class::knn()` includes all neighbors tied at the $k$th-nearest
+distance, so it can use more than $k$ neighbors.
+
+### Choose $k$ by 10-fold cross-validation
+
+Let $K=10$ be the number of folds and $k$ be the number of neighbors.
+Split the training set into $K$ folds once and reuse those folds for
+every candidate $k$. In each round, use nine folds to compute the
+predictor means and standard deviations, and apply those means and
+standard deviations to scale the nine training folds and the held-out
+validation fold.
+
+For each $k$, predict the labels in each held-out fold and compute the
+fraction misclassified. Average those $K$ fractions to get the
+**cross-validation error** $\bar{err}_{\mathrm{CV}}(k)$, an estimate of
+generalization error under 0–1 loss. Choose the $k$ with the smallest
+cross-validation error.
+
+```{r knn-cv}
+set.seed(135)
+K <- 10
+fold_id <- sample(rep(seq_len(K), length.out = nrow(train_data)))
+stopifnot(length(fold_id) == nrow(train_data))
+table(fold_id)
+
+k_grid <- seq(1, 31, by = 2)
+knn_cv_loss <- matrix(NA_real_, nrow = length(k_grid), ncol = K,
+                      dimnames = list(paste0("k=", k_grid),
+                                      paste0("fold", seq_len(K))))
+
+for (fold in seq_len(K)) {
+  in_val <- which(fold_id == fold)
+  in_fit <- which(fold_id != fold)
+  fold_train <- train_data[in_fit, , drop = FALSE]
+  fold_valid <- train_data[in_val, , drop = FALSE]
+
+  # Estimate scaling parameters using the nine training folds.
+  x_fit <- as.matrix(fold_train[, predictor_cols, drop = FALSE])
+  x_val <- as.matrix(fold_valid[, predictor_cols, drop = FALSE])
+  fold_mean <- colMeans(x_fit)
+  fold_sd <- apply(x_fit, 2, sd)
+  fold_sd[fold_sd == 0] <- 1
+  x_fit <- scale(x_fit, center = fold_mean, scale = fold_sd)
+  x_val <- scale(x_val, center = fold_mean, scale = fold_sd)
+
+  for (j in seq_along(k_grid)) {
+    predicted <- class::knn(train = x_fit, test = x_val,
+                            cl = fold_train$type, k = k_grid[j])
+    knn_cv_loss[j, fold] <- mean(predicted != fold_valid$type)
+  }
+}
+
+knn_cv_summary <- data.frame(k = k_grid,
+                             cv_loss = rowMeans(knn_cv_loss))
+knn_cv_summary
+# which.min() takes the first minimum, so ties go to the smaller k.
+best_k <- knn_cv_summary$k[which.min(knn_cv_summary$cv_loss)]
+best_k
+```
+
+```{r knn-tuning-plot, fig.cap="Cross-validation error for each candidate k. The orange point marks the selected k."}
+plot(knn_cv_summary$k, knn_cv_summary$cv_loss,
+     type = "b", pch = 19, xaxt = "n",
+     xlab = "Number of neighbors (k)",
+     ylab = "Cross-validation error (0-1 loss)")
+axis(1, at = k_grid)
+abline(v = best_k, col = "#B45309", lty = 2)
+points(best_k, min(knn_cv_summary$cv_loss),
+       col = "#B45309", pch = 19, cex = 1.5)
+```
+
+The orange point marks the candidate with the lowest cross-validation
+error.
+
+### Predict using the selected $k$
+
+Now use all training emails and the selected `best_k` to predict on the
+test set. Recompute the means and standard deviations using the full
+training set and apply the same transformation to the test set.
+
+```{r scale-on-train}
+x_train <- as.matrix(train_data[, predictor_cols, drop = FALSE])
+x_test  <- as.matrix(test_data[, predictor_cols, drop = FALSE])
+
+train_mean <- colMeans(x_train)
+train_sd   <- apply(x_train, 2, sd)
+train_sd[train_sd == 0] <- 1  # safeguard for constant columns
+
+x_train_scaled <- scale(x_train, center = train_mean, scale = train_sd)
+x_test_scaled  <- scale(x_test, center = train_mean, scale = train_sd)
+```
+
+```{r knn}
+knn_pred <- class::knn(
+  train = x_train_scaled,
+  test  = x_test_scaled,
+  cl    = train_data$type,
+  k     = best_k
+)
+
+head(data.frame(actual = test_data$type, predicted = knn_pred), 8)
+```
+
+**Prediction on new data.** Imagine receiving three emails whose
+predictors are stored in a data frame. Here we take three rows from our
+test set, which are new to the fitted training procedure. The
+preprocessing must match the training data.
+
+```{r new-email-knn}
+new_emails <- test_data[1:3, predictor_cols, drop = FALSE]
+new_x_scaled <- scale(as.matrix(new_emails),
+                      center = train_mean, scale = train_sd)
+
+class::knn(train = x_train_scaled, test = new_x_scaled,
+           cl = train_data$type, k = best_k)
+```
+
+**Discuss.** What does $k=1$ do? What changes when $k$ becomes very
+large? Would kNN predictions change if we used the raw variables without
+scaling?
+
+## 3. Logistic regression as a classifier
+
+Logistic regression estimates the probability of spam at predictor
+values $x$. Write $p_1(x)=P(Y=1\mid X=x)$ for the probability and
+$\hat p_1(x)$ for its estimate. The estimated probability of nonspam is
+$\hat p_0(x)=1-\hat p_1(x)$.
+
+$$
+\hat p_1(x)
+= \frac{1}{1+\exp\{-(\hat\beta_0+\hat\beta_1x_1+\cdots+\hat\beta_px_p)\}}.
+$$
+
+To get a class prediction, choose a cutoff $c$.
+
+$$
+\hat Y=\hat f(x)=
+\begin{cases}
+1 & \text{if } \hat p_1(x)>c,\\
+0 & \text{if } \hat p_1(x)\le c.
+\end{cases}
+$$
+
+We use $c=0.5$. Exactly at the cutoff, the rule predicts nonspam.
+
+```{r logit}
+logit_fit <- glm(
+  type ~ free + money + charExclamation + capitalAve,
+  family = binomial(),
+  data = train_data
+)
+
+# By default, predict.glm() uses type = "link" (log-odds).
+head(predict(logit_fit, newdata = test_data))
+
+# For predicted probabilities, request type = "response".
+logit_prob <- predict(logit_fit, newdata = test_data, type = "response")
+logit_pred <- factor(ifelse(logit_prob > 0.5, "spam", "nonspam"),
+                     levels = levels(train_data$type))
+
+head(data.frame(actual = test_data$type,
+                probability_spam = round(logit_prob, 3),
+                predicted = logit_pred), 8)
+```
+
+```{r new-email-logit}
+new_email_prob <- predict(logit_fit, newdata = new_emails,
+                          type = "response")
+new_email_label <- ifelse(new_email_prob > 0.5, "spam", "nonspam")
+data.frame(probability_spam = round(new_email_prob, 3),
+           predicted = new_email_label)
+```
+
+**Discuss.** If `predict(logit_fit, newdata = new_emails)` returns 1.2
+for one email, does that mean a 120% probability of spam? Why not?
+
+## 4. How do we evaluate a classifier?
+
+### 0–1 loss and generalization error
+
+For one email, 0–1 loss is $l(Y,\hat Y)=I(Y\neq\hat Y)$. The indicator
+is 1 for an incorrect classification and 0 for a correct classification.
+
+For a new email from the population, the **generalization error** is the
+expected loss of the fitted classifier. Under 0–1 loss, it is the
+probability of misclassification.
+
+$$
+Err=E[l(Y,\hat f(X))]=P(Y\neq\hat f(X)).
+$$
+
+Estimate $Err$ using the proportion of test emails misclassified.
+
+$$
+\overline{err}_{\mathrm{test}}
+=\frac{1}{n_{\mathrm{test}}}\sum_{i\in\mathrm{test}}
+  l(Y_i,\hat f(X_i)).
+$$
+
+### Confusion matrix, TPR, and FPR
+
+The rows give the actual class $Y$ and the columns give the predicted
+class $\hat Y$. Each test email falls into one cell.
+
+```{r confusion-labels, echo=FALSE}
+confusion_labels <- matrix(
+  c("True Negative (TN)",  "False Positive (FP)",
+    "False Negative (FN)", "True Positive (TP)"),
+  nrow = 2,
+  byrow = TRUE,
+  dimnames = list(
+    c("$Y=0$", "$Y=1$"),
+    c("$\\hat{Y}=0$", "$\\hat{Y}=1$")
+  )
+)
+
+knitr::kable(confusion_labels, format = "pipe", align = "cc",
+             caption = "Confusion matrix for a single email")
+```
+
+The **true positive rate** is the probability of predicting spam among
+actual spam emails, which is also called the **sensitivity** of the
+procedure. The **false positive rate** is the probability of predicting
+spam among actual nonspam emails.
+
+$$
+\mathrm{TPR}=P(\hat Y=1\mid Y=1),\qquad
+\mathrm{FPR}=P(\hat Y=1\mid Y=0).
+$$
+
+Count the emails in each cell of the test-set confusion matrix to
+estimate these probabilities. Each denominator is the total for the
+corresponding actual class.
+
+$$
+\widehat{\mathrm{TPR}}=\frac{\mathrm{TP}}{\mathrm{TP}+\mathrm{FN}},\qquad
+\widehat{\mathrm{FPR}}=\frac{\mathrm{FP}}{\mathrm{FP}+\mathrm{TN}}.
+$$
+
+```{r metrics}
+zero_one_loss <- function(truth, prediction) {
+  mean(truth != prediction)
+}
+
+classification_metrics <- function(truth, prediction, positive = "spam") {
+  actual_pos <- truth == positive
+  pred_pos <- prediction == positive
+  TP <- sum( actual_pos &  pred_pos)
+  FN <- sum( actual_pos & !pred_pos)
+  FP <- sum(!actual_pos &  pred_pos)
+  TN <- sum(!actual_pos & !pred_pos)
+  c(test_error = zero_one_loss(truth, prediction),
+    TPR = TP / (TP + FN),
+    FPR = FP / (FP + TN))
+}
+
+# Rows are actual labels; columns are predicted labels.
+table(actual = test_data$type, predicted = knn_pred)
+table(actual = test_data$type, predicted = logit_pred)
+
+rbind(kNN = classification_metrics(test_data$type, knn_pred),
+      Logistic = classification_metrics(test_data$type, logit_pred))
+```
+
+**Discuss.** What is the denominator of $\widehat{\mathrm{TPR}}$? Of
+$\widehat{\mathrm{FPR}}$? Can a classifier have a smaller test error
+under 0–1 loss and a larger estimated FPR?
+
+## 5. Attendance question: Cross-validation
+
+Suppose `x` is a data frame of scaled predictors and `y` is a binary
+response vector coded as 0 or 1.
+
+1.  The code below is trying to implement 10-fold cross-validation for
+    kNN with $k=10$. What is wrong with the code? What is it actually
+    doing, and how would you fix it?
+
+```{r attendance-question, eval=FALSE}
+   nFolds <- 10
+   foldErr <- rep(NA, nFolds)
+
+   for (j in 1:nFolds) {
+     fold <- sample(rep(1:nFolds, length.out = length(y)))
+     inFold <- fold == j
+     pred <- class::knn(train = x[!inFold, ], test = x[inFold, ],
+                        cl = y[!inFold], k = 10)
+     foldErr[j] <- mean(pred != y[inFold])
+   }
+
+   mean(foldErr)
+```
+
+2.  What loss is computed for each observation? What does
+    `mean(foldErr)` represent in your corrected code?
+
+3.  Write code to estimate the classification error of logistic
+    regression using 10-fold cross-validation. Use a fixed cutoff of
+    $c=0.5$. Predict 1 if the estimated probability exceeds 0.5 and 0
+    otherwise. In each round, which observations do you use to fit the
+    model, and which do you use to evaluate it? How do you combine the
+    ten fold errors into one cross-validation error?
+
+```{r attendance-question-logistic, eval=FALSE}
+set.seed(135)
+K <- 10
+cv_data <- data.frame(y = y, x)  # y is coded as 0 or 1
+fold_id <- sample(rep(seq_len(K), length.out = nrow(cv_data)))
+fold_error <- numeric(K)
+
+for (fold in seq_len(K)) {
+  fold_train <- cv_data[fold_id != fold, , drop = FALSE]
+  fold_valid <- cv_data[fold_id == fold, , drop = FALSE]
+
+  fit <- glm(y ~ ., data = fold_train, family = binomial())
+  prob <- predict(fit, newdata = fold_valid, type = "response")
+  pred <- ifelse(prob > 0.5, 1, 0)
+
+  fold_error[fold] <- mean(pred != fold_valid$y)
+}
+
+mean(fold_error)
+```
